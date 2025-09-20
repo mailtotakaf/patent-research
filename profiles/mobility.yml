@@ -1,0 +1,7 @@
+name: "mobility"
+countries: ["US","EP","WO","JP"]
+ipc_prefix: ["B60W","B60R","G08G","H04W"]
+year_from: 2017
+max_docs: 60
+hydrate_top_k: 25
+rerank_top_k: 12

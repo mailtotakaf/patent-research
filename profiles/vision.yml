@@ -1,0 +1,7 @@
+name: "image-processing"
+countries: ["US","EP","WO","JP"]
+ipc_prefix: ["G06T","H04N","G06K"]
+year_from: 2018
+max_docs: 60
+hydrate_top_k: 25
+rerank_top_k: 12
