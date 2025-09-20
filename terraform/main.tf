@@ -1,40 +1,36 @@
 terraform {
-required_version = ">= 1.6.0"
-required_providers {
-aws = {
-source = "hashicorp/aws"
-version = ">= 5.60"
+  required_version = ">= 1.6.0"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = ">= 5.60"
+    }
+    archive = {
+      source  = "hashicorp/archive"
+      version = ">= 2.4"
+    }
+  }
 }
-archive = {
-source = "hashicorp/archive"
-version = ">= 2.4"
-}
-}
-}
-
 
 provider "aws" {
-region = var.region
+  region = var.region
 }
-
 
 locals {
-project = var.project_name
-env = var.env
-name_prefix = "${local.project}-${local.env}"
-account_id = data.aws_caller_identity.current.account_id
+  project     = var.project
+  env         = var.env
+  name_prefix = "${local.project}-${local.env}"
+  account_id  = data.aws_caller_identity.current.account_id
 }
-
 
 data "aws_caller_identity" "current" {}
 
-
 data "aws_iam_policy_document" "lambda_assume" {
-statement {
-actions = ["sts:AssumeRole"]
-principals {
-type = "Service"
-identifiers = ["lambda.amazonaws.com"]
-}
-}
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
 }

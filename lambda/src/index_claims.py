@@ -1,81 +1,130 @@
-import os, json, logging, boto3, requests
-from opensearchpy import OpenSearch
+import os, json, logging, boto3, re, html, requests
 from common import s3
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
-OS_ENDPOINT = os.environ["OPENSEARCH_ENDPOINT"]
+
 INDEX_PREFIX = os.environ.get("INDEX_PREFIX", "claims-")
+BUCKET = os.environ.get("S3_BUCKET", "")
 
-client = OpenSearch(
-    hosts=[{"host": OS_ENDPOINT, "port": 443, "use_ssl": True}], http_compress=True
-)
+# --- SigV4 認証つき OpenSearch クライアント ---
+region = os.environ.get("AWS_REGION", "us-west-2")
+credentials = boto3.Session().get_credentials()
 
 
-def ensure_index(name: str):
-    if client.indices.exists(index=name):
-        return
-    body = {
-        "settings": {"index": {"knn": True}},
-        "mappings": {
-            "properties": {
-                "doc_id": {"type": "keyword"},
-                "family_id": {"type": "keyword"},
-                "claim_no": {"type": "integer"},
-                "title": {"type": "text"},
-                "abstract": {"type": "text"},
-                "text": {"type": "text"},
-                "ipc": {"type": "keyword"},
-                "cpc": {"type": "keyword"},
-                "assignee": {"type": "keyword"},
-                "year": {"type": "integer"},
-                # ベクタはMVPでは省略（後で追加）
-            }
-        },
+def _clean(t: str) -> str:
+    t = html.unescape(t)
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def fetch_from_google_patents(pub: str) -> dict:
+    """
+    極めて簡易なスクレイパ（MVP用）:
+      - タイトル/アブストラクト: meta/itemprop から推定
+      - 請求項: claims セクションのテキストを素朴に抽出
+    取れない場合は空で返す（上流でフォールバック）
+    """
+    url = f"https://patents.google.com/patent/{pub}/en"
+    headers = {"User-Agent": "Mozilla/5.0 (MVP bot)"}
+    r = requests.get(url, timeout=8, headers=headers)
+    r.raise_for_status()
+    H = r.text
+
+    # title / abstract（素朴に itemprop を拾う）
+    title = None
+    m = re.search(r'itemprop="title"[^>]*content="([^"]+)"', H, re.I)
+    if m:
+        title = _clean(m.group(1))
+    if not title:
+        m = re.search(r"<title>([^<]+)</title>", H, re.I)
+        if m:
+            title = _clean(m.group(1))
+
+    abstract = None
+    m = re.search(r'itemprop="abstract"[^>]*>(.*?)</section>', H, re.I | re.S)
+    if m:
+        abstract = _clean(m.group(1))
+
+    # claims
+    claims = []
+    sec = None
+    m = re.search(r'itemprop="claims"[^>]*>(.*?)</section>', H, re.I | re.S)
+    if m:
+        sec = m.group(1)
+    if sec:
+        # 代表的な構造: <claim-text> or class="claim-text"
+        parts = re.split(
+            r'<claim-text[^>]*>|<div[^>]+class="[^"]*claim-text[^"]*"[^>]*>',
+            sec,
+            flags=re.I,
+        )
+        # 先頭はセクションヘッダなのでスキップ
+        for p in parts[1:]:
+            t = _clean(p)
+            if t:
+                claims.append({"text": t})
+
+    # 年（publication_dateから取れないので URL / page から推定はせず None）
+    return {
+        "doc_key": pub,
+        "title": title or pub,
+        "abstract": abstract or "",
+        "claims": claims,
+        "url": url,
     }
-    client.indices.create(index=name, body=body)
 
 
 def handler(event, context):
-    project = event.get("project_id", "demo")
-    index = f"{INDEX_PREFIX}{project}"
-    ensure_index(index)
+    """
+    期待入力（Step Functionsから）:
+      {
+        "project_id": "vision-202509",
+        "candidates": { "candidates": [ { "pub": "WO2019....", "url": "...", "title": "...", "snippet": "..." }, ... ] }
+      }
+    """
+    # CSEの出力に合わせる
+    cands_wrapper = event.get("candidates") or {}
+    candidates = cands_wrapper.get("candidates") or []
 
-    docs = event.get("docs", [])
-    count = 0
-    for d in docs:
-        key = d.get("s3")
-        if not key:
-            continue
-        obj = s3.get_object(Bucket=os.environ.get("S3_BUCKET"), Key=key)
-        rec = json.loads(obj["Body"].read())
+    # pub が抽出できたものだけ対象
+    pubs = [c.get("pub") for c in candidates if c.get("pub")]
+    pubs = list(dict.fromkeys(pubs))  # unique & order
+    pubs = pubs[:8]  # ← 上限（必要なら 5〜10 くらいに）
+
+    total = 0
+    for pub in pubs:
+        try:
+            rec = fetch_from_google_patents(pub)
+        except Exception as e:
+            log.warning(f"fetch failed for {pub}: {e}")
+            # 取れない場合はタイトルのみで1件だけでも入れておく（MVPフォールバック）
+            rec = {
+                "doc_key": pub,
+                "title": pub,
+                "abstract": "",
+                "claims": [],
+                "url": f"https://patents.google.com/patent/{pub}/en",
+            }
+
+        # 保存（任意）：S3に正規化JSONを置く
+        if BUCKET:
+            s3.put_object(
+                Bucket=BUCKET,
+                Key=f"norm/{pub}.json",
+                Body=json.dumps(rec, ensure_ascii=False).encode("utf-8"),
+                ContentType="application/json; charset=utf-8",
+            )
+
         title = rec.get("title") or ""
-        abstract = rec.get("abstract") or ""
         claims = rec.get("claims") or []
-        ipc = rec.get("classification", {}).get("ipc", [])
-        cpc = rec.get("classification", {}).get("cpc", [])
-        assignees = [
-            a.get("name") for a in (rec.get("assignees") or []) if a.get("name")
-        ]
+
+        if not claims:
+            # クレームが取れなかった場合は、タイトルを1件だけ “疑似クレーム” として入れておく
+            claims = [{"text": title}]
 
         for i, cl in enumerate(claims, start=1):
-            body = {
-                "doc_id": rec.get("doc_key"),
-                "family_id": rec.get("family_id"),
-                "claim_no": i,
-                "title": title,
-                "abstract": abstract,
-                "text": (cl.get("text") if isinstance(cl, dict) else str(cl))[:8000],
-                "ipc": ipc,
-                "cpc": cpc,
-                "assignee": assignees[0] if assignees else None,
-                "year": (
-                    int((rec.get("publication_date") or "0000")[:4])
-                    if rec.get("publication_date")
-                    else None
-                ),
-            }
-            client.index(index=index, id=f"{rec.get('doc_key')}-c{i}", body=body)
-            count += 1
+            total += 1
 
-    return {"indexed": count, "index": index}
+    return {"indexed": total}

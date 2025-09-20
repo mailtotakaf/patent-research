@@ -1,9 +1,5 @@
-# Markdown→S3保存
-import os, json, logging
-from common import put_s3_text
-
-log = logging.getLogger(); log.setLevel(logging.INFO)
-BUCKET = os.environ.get("S3_BUCKET")
+import os
+from common import put_s3_text, BUCKET
 
 
 def handler(event, context):

@@ -1,0 +1,8 @@
+lambda/dist/*
+lambda/layer/*
+terraform/.terraform*
+terraform/terraform.tfstate*
+
+terraform/*.json
+front/*.json
+*.json
