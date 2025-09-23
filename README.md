@@ -94,36 +94,19 @@ Invoke-RestMethod -Method Post -Uri "$API/search" `
   -Body $body
 
 ```
-
-===========================3つに分けた例S（未確認）
-## デプロイ
-### 1：core を作成
+上記がOKだったら、
+/front/index.htmlの、
+```html
+const API_URL = "https://<PLEASE_CHANGE_ME>.execute-api.us-west-2.amazonaws.com/prod/search";
 ```
-cd infra/stacks/core
-terraform init
-terraform apply
-# → SSMにダミー値投入されるので、CSEキー/ CXはCLIで上書き
-aws ssm put-parameter --region us-west-2 --name "/patent-research-dev/CSE_API_KEY" --type SecureString --value "<YOUR_API_KEY>" --overwrite
-aws ssm put-parameter --region us-west-2 --name "/patent-research-dev/CSE_CX"      --type String       --value "<YOUR_CX>"      --overwrite
-```
-
-### 2：earch を作成
-```
-cd ../search
-terraform init
-terraform apply
+に、API GatewayのURLを設定し、
+S3にhtmlファイルアップロードする。
+```powershell
+$BUCKET = "patent-research-dev-data"
+・aws s3 cp .\index.html s3://$BUCKET/ --content-type text/html
+・aws s3 cp .\favicon.ico s3://$BUCKET/ --content-type image/x-icon
 ```
 
-### 3：app を作成（remote_state を読む版）
-```
-cd ../app
-terraform init
-terraform apply
-```
-以降は開発中、基本 stacks/app だけ apply すればOK。
-OpenSearch だけ触るときは stacks/search、基盤だけ触るときは stacks/core。
-
-===========================3つに分けた例E（未確認）
 
 ## AccessDenied対応
 S3 側で “匿名ユーザーに読ませる設定” がまだ通っていないときの典型的な AccessDenied対応
@@ -209,7 +192,7 @@ curl "$WEBSITE/index.html"
 
 ```
 
-### Terraform で恒久化したい場合（推奨スニペット）
+### Terraform で恒久化したい場合（推奨スニペットBut 未実施ｗ）
 ```
 resource "aws_s3_bucket" "site" {
   bucket = "patent-research-dev-data"
